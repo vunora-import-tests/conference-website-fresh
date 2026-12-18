@@ -510,6 +510,7 @@ type FieldProxy = {
   button_text_1?: string
   button_text_2?: string
   div_aria_label_1?: string
+  dropdown_dropdown_placeholder_1?: string
   faq_section_text_1?: string
   field_registration2026_button_label_1?: string
   field_registration2026_heading_1?: string
