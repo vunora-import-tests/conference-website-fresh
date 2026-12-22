@@ -177,7 +177,7 @@ const VUNORA_CMS_SLUGS: ReadonlySet<string> = new Set<string>([]) // vunora:cms-
 
 // The home page's slugs. The home page is served at /, so none of these is
 // also an address of this route: each 404s, as the original site did.
-const VUNORA_HOME_SLUGS: ReadonlySet<string> = new Set<string>(["home"]) // vunora:home-slugs
+const VUNORA_HOME_SLUGS: ReadonlySet<string> = new Set<string>(["home","home-page"]) // vunora:home-slugs
 
 // Head tags for this slug's CMS document. A slug with no document returns an
 // empty object, so this route contributes nothing and the app's own layout
