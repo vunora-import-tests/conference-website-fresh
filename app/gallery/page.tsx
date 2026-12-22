@@ -22,7 +22,7 @@ export default async function GalleryPage() {
       /* vunora-anchor: div[0]/div[0] */
       <div className="my-20 px-4">
         <Heading level="h1" textColor="text-white" className="text-center">
-          {f.text_1 ?? 'Moments from AsyncAPI Conf'}
+          {f.text_1 ?? 'Moments from AsyncAPI Conf (Walk 22 Dec)'}
         </Heading>
       </div>
     ),
