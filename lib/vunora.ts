@@ -509,6 +509,7 @@ type FieldProxy = {
   button_label_1?: string
   button_text_1?: string
   button_text_2?: string
+  description_1?: string
   div_aria_label_1?: string
   dropdown_dropdown_placeholder_1?: string
   faq_section_text_1?: string
@@ -614,6 +615,7 @@ type FieldProxy = {
   text_19?: string
   text_2?: string
   text_20?: string
+  text_21?: string
   text_3?: string
   text_4?: string
   text_5?: string
@@ -629,6 +631,7 @@ type FieldProxy = {
   ticket_card_para_1?: string
   ticket_card_text_1?: string
   ticket_card_text_2?: string
+  title_1?: string
   venue_card_text_1?: string
   venue_selector_link_label_1?: string
   venue_selector_text_1?: string
@@ -786,10 +789,105 @@ function notifyVunoraContentChange(): void {
   vunoraContentSubscribers.forEach((fn) => { try { fn() } catch { /* noop */ } })
 }
 function invalidateVunoraSharedCaches(): void {
+  vunoraInflight.clear()
   sharedBlockCache.clear()
   globalCache.clear()
   siteChromeCache.clear()
   vunoraFailures.clear()
+}
+
+let vunoraGeneration = 0
+const vunoraBrowserAnswers = new Map<string, unknown>()
+const vunoraRuntime = globalThis as typeof globalThis & { __vunoraRevalidation?: object }
+let vunoraLastRevalidation = vunoraRuntime.__vunoraRevalidation
+function clearVunoraNextValues(): void {
+  clientCache.clear()
+  clientPostsCache.clear()
+  clientPostBySlugCache.clear()
+  vunoraHeldAt = new WeakMap()
+}
+const VUNORA_SERVER_FRESH_MS = 30_000
+const VUNORA_SERVER_STALE_MS = 600_000
+const VUNORA_SERVER_MAX_AGE_MS = 86_400_000
+const VUNORA_SERVER_HOLD_MAX = 500
+type VunoraHeld = { at: number }
+let vunoraHeldAt = new WeakMap<object, Map<string, VunoraHeld>>()
+function vunoraServerRuntime(): boolean {
+  return typeof window === 'undefined' && !vunoraBuilding()
+}
+function vunoraKeep<T>(store: Map<string, T>, key: string, value: T): void {
+  if (!vunoraServerRuntime()) {
+    store.set(key, value)
+    return
+  }
+  const held = vunoraHeldAt.get(store) ?? new Map<string, VunoraHeld>()
+  vunoraHeldAt.set(store, held)
+  held.delete(key)
+  if (value === null) {
+    store.delete(key)
+    return
+  }
+  const now = Date.now()
+  const keys = Array.from(held.keys())
+  for (let i = 0; i < keys.length; i++) {
+    const old = keys[i] as string
+    if (now - (held.get(old)?.at ?? 0) < VUNORA_SERVER_MAX_AGE_MS) continue
+    held.delete(old)
+    store.delete(old)
+  }
+  if (held.size >= VUNORA_SERVER_HOLD_MAX) {
+    const oldest = held.keys().next().value as string
+    held.delete(oldest)
+    store.delete(oldest)
+  }
+  store.set(key, value)
+  held.set(key, { at: now })
+}
+function vunoraVisitorStore<T>(store: Map<string, T>): Map<string, T> {
+  return vunoraServerRuntime() ? new Map<string, T>() : store
+}
+function vunoraHeldAge(store: Map<string, unknown>, key: string): number {
+  const held = vunoraHeldAt.get(store)
+  const entry = held?.get(key)
+  if (!held || !entry) return -1
+  const now = Date.now()
+  held.delete(key)
+  if (now - entry.at >= VUNORA_SERVER_MAX_AGE_MS) {
+    store.delete(key)
+    return -1
+  }
+  held.set(key, entry)
+  return now - entry.at
+}
+const VUNORA_SERVER_WAIT_MS = 1_500
+const vunoraWaits = new WeakMap<Promise<void>, Promise<void> | true>()
+function vunoraOldRead(read: Promise<void>, _result: { data: unknown; settled: boolean }): void {
+  const waited = vunoraWaits.get(read)
+  if (waited === true) return
+  if (waited) throw waited
+  const wait = new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, VUNORA_SERVER_WAIT_MS)
+    void read.then(() => {
+      clearTimeout(timer)
+      resolve()
+    })
+  }).then(() => {
+    vunoraWaits.set(read, true)
+  })
+  vunoraWaits.set(read, wait)
+  throw wait
+}
+function invalidateVunoraNextCaches(): void {
+  vunoraGeneration++
+  clearVunoraNextValues()
+  invalidateVunoraSharedCaches()
+}
+function vunoraServerGeneration(): number {
+  if (typeof window === 'undefined' && vunoraLastRevalidation !== vunoraRuntime.__vunoraRevalidation) {
+    vunoraLastRevalidation = vunoraRuntime.__vunoraRevalidation
+    invalidateVunoraNextCaches()
+  }
+  return vunoraGeneration
 }
 
 // ── One request per key, and a backoff after a failure ──────────────────
@@ -825,17 +923,20 @@ function vunoraRead<T>(
   seedKey: string = key,
   withFallback: boolean = false,
 ): { data: T | null; settled: boolean; fallback?: boolean } {
+  vunoraServerGeneration()
+  const age = vunoraHeldAge(store, key)
   const id = ns + '|' + key
   const has = store.has(key)
   const result: { data: T | null; settled: boolean; fallback?: boolean } = {
-    data: has ? (store.get(key) ?? null) : ((vunoraSeedFor(ns + '|' + seedKey) as T | undefined) ?? null),
+    data: has ? (store.get(key) ?? null) : vunoraBrowserAnswers.has(id) ? (vunoraBrowserAnswers.get(id) as T | null) : ((vunoraSeedFor(ns + '|' + seedKey) as T | undefined) ?? null),
     settled: has,
   }
   if (withFallback) result.fallback = !has && vunoraFailures.has(id)
-  if (has) return result
+  if (has && age < VUNORA_SERVER_FRESH_MS) return result
   const inflight = vunoraInflight.get(id)
   if (inflight) {
     vunoraBuildWait(inflight)
+    if (has && age > VUNORA_SERVER_STALE_MS) vunoraOldRead(inflight, result)
     return result
   }
   const failed = vunoraFailures.get(id)
@@ -843,27 +944,35 @@ function vunoraRead<T>(
     result.settled = true
     return result
   }
-  const request = load()
+  const request: Promise<void> = load()
     .then(
       (value) => {
-        store.set(key, value)
+        if (vunoraInflight.get(id) !== request) return
+        vunoraKeep(store, key, value)
+        if (typeof window !== 'undefined' && vunoraSeedValues.has(ns + '|' + seedKey)) vunoraBrowserAnswers.set(id, value)
         vunoraTagSeed(value, id)
         vunoraFailures.delete(id)
         result.data = value
         if (withFallback) result.fallback = false
       },
       (err: unknown) => {
+        if (vunoraInflight.get(id) !== request) return
+        if (vunoraServerRuntime() && !vunoraFailures.has(id) && vunoraFailures.size >= VUNORA_SERVER_HOLD_MAX) {
+          vunoraFailures.delete(vunoraFailures.keys().next().value as string)
+        }
         vunoraFailures.set(id, { at: Date.now(), count: (vunoraFailures.get(id)?.count ?? 0) + 1, outage: vunoraIsOutage(err) })
         if (withFallback) result.fallback = true
       },
     )
     .finally(() => {
       result.settled = true
+      if (vunoraInflight.get(id) !== request) return
       vunoraInflight.delete(id)
       notifyVunoraContentChange()
     })
   vunoraInflight.set(id, request)
   vunoraBuildWait(request)
+  if (has && age > VUNORA_SERVER_STALE_MS) vunoraOldRead(request, result)
   return result
 }
 
@@ -968,7 +1077,7 @@ export function fetchGlobal(
 ): { data: VunoraGlobal | null; settled: boolean } {
   const key = `${slug}:${opts.locale ?? 'default'}`
   if (!API_URL || vunoraOwnLanguage(opts.locale)) {
-    globalCache.set(key, null)
+    if (!vunoraServerRuntime()) globalCache.set(key, null)
     return { data: null, settled: true }
   }
   const url =
@@ -983,7 +1092,7 @@ export function fetchSharedBlock(
 ): { data: VunoraSharedBlock | null } {
   const key = opts.locale ? `${sharedKey}:${opts.locale}` : sharedKey
   if (!API_URL || !WEBSITE_ID || vunoraOwnLanguage(opts.locale)) {
-    sharedBlockCache.set(key, null)
+    if (!vunoraServerRuntime()) sharedBlockCache.set(key, null)
     return { data: null }
   }
   const urlFor = (locale?: string) =>
@@ -1024,7 +1133,7 @@ export type VunoraSiteFooter = {
 function fetchSiteChrome<T>(collection: 'site-header' | 'site-footer'): { data: T | null; settled: boolean } {
   const store = siteChromeCache as Map<string, T | null>
   if (!API_URL || !VUNORA_KEY) {
-    store.set(collection, null)
+    if (!vunoraServerRuntime()) store.set(collection, null)
     return { data: null, settled: true }
   }
   return vunoraRead('chrome', store, collection, async () => {
@@ -2109,9 +2218,9 @@ export function fetchPageClient(
   opts: { locale?: string | undefined; visitorId?: string | undefined } = {},
 ): { data: VunoraPage | null; settled: boolean } {
   const personalized = typeof opts.visitorId === 'string'
-  const key = `${slug}:${opts.locale ?? 'default'}:${personalized ? 'visitor:' + opts.visitorId : 'control'}`
+  const key = JSON.stringify([slug, opts.locale, opts.visitorId])
   if (!API_URL || !WEBSITE_ID || vunoraOwnLanguage(opts.locale)) {
-    clientCache.set(key, null)
+    if (!vunoraServerRuntime()) clientCache.set(key, null)
     return { data: null, settled: true }
   }
   const url = personalized
@@ -2129,13 +2238,13 @@ export function fetchPageClient(
         : { 'x-vunora-key': VUNORA_KEY }
       : {}),
   }
-  return vunoraRead('page', clientCache, key, async () => {
+  return vunoraRead('page', personalized ? vunoraVisitorStore(clientCache) : clientCache, key, async () => {
     const r = await vunoraFetch(url, personalized ? { headers, cache: 'no-store' } : { headers })
     if (r.status === 404) return null
     if (!r.ok) throw new Error('Vunora page read failed: ' + String(r.status))
     const j = (await r.json()) as { docs?: VunoraPage[] }
     return vunoraWithDefaultRows(slug, opts.locale, j?.docs?.[0] ?? null, (base) => vunoraReadPageDoc(slug, base))
-  }, `${slug}:${opts.locale ?? 'default'}:control`)
+  }, JSON.stringify([slug, opts.locale, null]))
 }
 
 export async function fetchPosts(
@@ -2296,7 +2405,7 @@ export function fetchPostsClient(
 ): { data: VunoraPost[] | null; settled: boolean } {
   const key = vunoraPostsKey(opts)
   if (!API_URL || !WEBSITE_ID || vunoraOwnLanguage(opts.locale)) {
-    clientPostsCache.set(key, null)
+    if (!vunoraServerRuntime()) clientPostsCache.set(key, null)
     return { data: null, settled: true }
   }
   return vunoraRead('posts', clientPostsCache, key, async () => {
@@ -2314,7 +2423,7 @@ export function fetchPostBySlugClient(
 ): { data: VunoraPost | null; settled: boolean } {
   const key = `${opts.type ?? '*'}:${slug}:${opts.locale ?? 'default'}`
   if (!API_URL || !WEBSITE_ID || vunoraOwnLanguage(opts.locale)) {
-    clientPostBySlugCache.set(key, null)
+    if (!vunoraServerRuntime()) clientPostBySlugCache.set(key, null)
     return { data: null, settled: true }
   }
   const url = vunoraPostBySlugUrl(slug, opts.locale, opts.type)
@@ -2341,14 +2450,9 @@ async function pollVersion(): Promise<void> {
     if (!res.ok) return
     const etag = res.headers.get('ETag')
     if (etag && etag !== lastVersionEtag) {
-      if (lastVersionEtag !== null) {
-        clientCache.clear()
-        clientPostsCache.clear()
-        clientPostBySlugCache.clear()
-        invalidateVunoraSharedCaches()
-        notifyVunoraContentChange()
-      }
       lastVersionEtag = etag
+      invalidateVunoraNextCaches()
+      notifyVunoraContentChange()
     }
   } catch {
   }
@@ -2407,7 +2511,8 @@ if (typeof window !== 'undefined') {
     const incoming = data.data
     if (!incoming?.slug) return
     for (const key of Array.from(clientCache.keys())) {
-      if (key.startsWith(`${incoming.slug}:`) && key.endsWith(':control')) {
+      const [slug, , visitorId] = JSON.parse(key) as [string, string | null, string | null]
+      if (slug === incoming.slug && visitorId === null) {
         clientCache.set(key, incoming as VunoraPage)
       }
     }
